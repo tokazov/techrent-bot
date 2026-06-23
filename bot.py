@@ -33,20 +33,51 @@ async def handle_update(update: dict):
     name = user.get("first_name", "друг")
 
     if text.startswith("/start"):
-        reply = (
-            f"👋 Привет, {name}!\n\n"
-            f"Я OTP-бот *TechRent.ge* — платформы аренды строительной техники в Грузии.\n\n"
-            f"🆔 Твой Telegram ID:\n"
-            f"`{chat_id}`\n\n"
-            f"Скопируй этот ID и вставь в форму регистрации на сайте при выборе верификации через Telegram — "
-            f"я пришлю тебе код подтверждения прямо сюда 🔐"
-        )
-        keyboard = {
-            "inline_keyboard": [[
-                {"text": "🌐 Открыть TechRent.ge", "url": "https://techrent.pages.dev/auth"}
-            ]]
-        }
-        await send_message(chat_id, reply, reply_markup=keyboard)
+        param = text[7:].strip()  # text after "/start "
+        
+        if param.startswith("link_"):
+            # Telegram account linking flow
+            token = param[5:]
+            try:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    resp = await client.post(
+                        f"{API_URL}/api/v1/auth/telegram-link-confirm",
+                        json={"token": token, "telegram_id": str(chat_id), "secret": "techrent-bot-secret-2026"},
+                    )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    reply = (
+                        f"✅ *Telegram привязан!*\n\n"
+                        f"Аккаунт {data.get('user_name', '')} подключён.\n"
+                        f"Теперь вы будете получать уведомления о новых заявках прямо в Telegram."
+                    )
+                    keyboard = {
+                        "inline_keyboard": [[
+                            {"text": "🏗️ Мой кабинет", "url": "https://techrent.pages.dev/dashboard/owner/"}
+                        ]]
+                    }
+                else:
+                    reply = "❌ Ссылка недействительна или истекла. Получите новую в личном кабинете."
+                    keyboard = None
+            except Exception as e:
+                reply = f"⚠️ Ошибка подключения к серверу. Попробуйте позже."
+                keyboard = None
+            await send_message(chat_id, reply, reply_markup=keyboard)
+        else:
+            # Regular /start
+            reply = (
+                f"👋 Привет, {name}!\n\n"
+                f"Я бот *TechRent.ge* — платформы аренды строительной техники в Грузии.\n\n"
+                f"🆔 Твой Telegram ID:\n"
+                f"`{chat_id}`\n\n"
+                f"Используй этот ID для верификации аккаунта на сайте."
+            )
+            keyboard = {
+                "inline_keyboard": [[
+                    {"text": "🌐 Открыть TechRent.ge", "url": "https://techrent.pages.dev/auth/"}
+                ]]
+            }
+            await send_message(chat_id, reply, reply_markup=keyboard)
     else:
         await send_message(
             chat_id,
