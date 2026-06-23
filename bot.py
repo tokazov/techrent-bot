@@ -85,6 +85,71 @@ async def handle_update(update: dict):
         )
 
 
+API_INTERNAL = "https://techrent-api-production.up.railway.app"
+BOT_INTERNAL_SECRET = "techrent-bot-secret-2026"
+
+
+async def answer_callback(callback_id: str, text: str):
+    """Answer callback query to remove loading spinner."""
+    async with httpx.AsyncClient() as client:
+        await client.post(
+            f"{BASE_URL}/answerCallbackQuery",
+            json={"callback_query_id": callback_id, "text": text, "show_alert": False},
+            timeout=5,
+        )
+
+
+async def edit_message_text(chat_id, message_id: int, text: str):
+    """Edit bot message after button press."""
+    async with httpx.AsyncClient() as client:
+        await client.post(
+            f"{BASE_URL}/editMessageText",
+            json={"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "Markdown"},
+            timeout=5,
+        )
+
+
+async def handle_callback(query: dict):
+    """Handle inline button presses: confirm_{id} / decline_{id}"""
+    callback_id = query["id"]
+    data = query.get("data", "")
+    chat_id = query["from"]["id"]
+    message_id = query.get("message", {}).get("message_id")
+
+    # Get token from Telegram user — need to look up by telegram_id
+    # We call the API with internal secret to perform the action
+    if data.startswith("confirm_") or data.startswith("decline_"):
+        action = "confirm" if data.startswith("confirm_") else "cancel"
+        booking_id = data.split("_")[1]
+
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(
+                    f"{API_INTERNAL}/api/v1/bookings/{booking_id}/{action}-by-telegram",
+                    json={"telegram_id": str(chat_id), "secret": BOT_INTERNAL_SECRET},
+                )
+
+            if resp.status_code == 200:
+                if action == "confirm":
+                    await answer_callback(callback_id, "✅ Заявка подтверждена!")
+                    if message_id:
+                        await edit_message_text(chat_id, message_id,
+                            f"✅ *Заявка подтверждена*\n\nАрендатор получил уведомление и может оплатить.")
+                else:
+                    await answer_callback(callback_id, "❌ Заявка отклонена")
+                    if message_id:
+                        await edit_message_text(chat_id, message_id,
+                            f"❌ *Заявка отклонена*\n\nАрендатор получил уведомление.")
+            else:
+                detail = resp.json().get("detail", "Ошибка")
+                await answer_callback(callback_id, f"⚠️ {detail}")
+        except Exception as e:
+            logger.error(f"Callback action error: {e}")
+            await answer_callback(callback_id, "⚠️ Ошибка сервера")
+    else:
+        await answer_callback(callback_id, "")
+
+
 async def poll_updates():
     offset = 0
     logger.info("TechRent OTP Bot started (long-polling)")
@@ -93,7 +158,7 @@ async def poll_updates():
             try:
                 resp = await client.get(
                     f"{BASE_URL}/getUpdates",
-                    params={"offset": offset, "timeout": 30, "allowed_updates": ["message"]},
+                    params={"offset": offset, "timeout": 30, "allowed_updates": ["message", "callback_query"]},
                 )
                 data = resp.json()
                 if not data.get("ok"):
@@ -103,7 +168,10 @@ async def poll_updates():
 
                 for update in data.get("result", []):
                     offset = update["update_id"] + 1
-                    asyncio.create_task(handle_update(update))
+                    if "callback_query" in update:
+                        asyncio.create_task(handle_callback(update["callback_query"]))
+                    elif "message" in update or "edited_message" in update:
+                        asyncio.create_task(handle_update(update))
 
             except httpx.ReadTimeout:
                 pass
