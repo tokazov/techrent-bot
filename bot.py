@@ -1,68 +1,87 @@
 """
-TechRent OTP Bot
-Пользователь пишет /start → бот присылает его chat_id
-Пользователь вводит chat_id в форму регистрации → API шлёт код через бота
+TechRent OTP Bot — pure httpx, no python-telegram-bot dependency
 """
 import os
+import asyncio
+import json
 import logging
-from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
+import httpx
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.environ.get("TECHRENT_BOT_TOKEN", "")
-API_URL = os.environ.get("API_URL", "https://techrent-api-production.up.railway.app")
+BASE_URL = f"https://api.telegram.org/bot{BOT_TOKEN}"
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = str(update.effective_chat.id)
-    user = update.effective_user
-    name = user.first_name or "друг"
-
-    text = (
-        f"👋 Привет, {name}!\n\n"
-        f"Я OTP-бот *TechRent.ge* — платформы аренды строительной техники.\n\n"
-        f"Твой Telegram ID:\n"
-        f"`{chat_id}`\n\n"
-        f"Скопируй этот ID и вставь в форму регистрации на сайте — "
-        f"я пришлю тебе код подтверждения прямо сюда 🔐"
-    )
-
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🌐 Открыть TechRent.ge", url="https://techrent.pages.dev/auth")]
-    ])
-
-    await update.message.reply_text(text, parse_mode="Markdown", reply_markup=keyboard)
+async def send_message(chat_id: int | str, text: str, parse_mode: str = "Markdown", reply_markup=None):
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": parse_mode}
+    if reply_markup:
+        payload["reply_markup"] = json.dumps(reply_markup)
+    async with httpx.AsyncClient() as client:
+        await client.post(f"{BASE_URL}/sendMessage", json=payload, timeout=10)
 
 
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "Напиши /start чтобы получить свой Telegram ID для регистрации на TechRent.ge",
-        parse_mode="Markdown"
-    )
+async def handle_update(update: dict):
+    message = update.get("message") or update.get("edited_message")
+    if not message:
+        return
+
+    chat_id = message["chat"]["id"]
+    text = message.get("text", "")
+    user = message.get("from", {})
+    name = user.get("first_name", "друг")
+
+    if text.startswith("/start"):
+        reply = (
+            f"👋 Привет, {name}!\n\n"
+            f"Я OTP-бот *TechRent.ge* — платформы аренды строительной техники в Грузии.\n\n"
+            f"🆔 Твой Telegram ID:\n"
+            f"`{chat_id}`\n\n"
+            f"Скопируй этот ID и вставь в форму регистрации на сайте при выборе верификации через Telegram — "
+            f"я пришлю тебе код подтверждения прямо сюда 🔐"
+        )
+        keyboard = {
+            "inline_keyboard": [[
+                {"text": "🌐 Открыть TechRent.ge", "url": "https://techrent.pages.dev/auth"}
+            ]]
+        }
+        await send_message(chat_id, reply, reply_markup=keyboard)
+    else:
+        await send_message(
+            chat_id,
+            f"🆔 Твой Telegram ID: `{chat_id}`\n\nДля инструкций напиши /start",
+        )
 
 
-async def fallback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = str(update.effective_chat.id)
-    await update.message.reply_text(
-        f"Твой Telegram ID: `{chat_id}`\n\nИспользуй /start для инструкций.",
-        parse_mode="Markdown"
-    )
+async def poll_updates():
+    offset = 0
+    logger.info("TechRent OTP Bot started (long-polling)")
+    async with httpx.AsyncClient(timeout=35) as client:
+        while True:
+            try:
+                resp = await client.get(
+                    f"{BASE_URL}/getUpdates",
+                    params={"offset": offset, "timeout": 30, "allowed_updates": ["message"]},
+                )
+                data = resp.json()
+                if not data.get("ok"):
+                    logger.error(f"Telegram error: {data}")
+                    await asyncio.sleep(5)
+                    continue
 
+                for update in data.get("result", []):
+                    offset = update["update_id"] + 1
+                    asyncio.create_task(handle_update(update))
 
-def main():
-    if not BOT_TOKEN:
-        raise ValueError("TECHRENT_BOT_TOKEN не задан")
-
-    app = ApplicationBuilder().token(BOT_TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_cmd))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, fallback))
-
-    logger.info("TechRent OTP Bot started")
-    app.run_polling(drop_pending_updates=True)
+            except httpx.ReadTimeout:
+                pass
+            except Exception as e:
+                logger.error(f"Poll error: {e}")
+                await asyncio.sleep(5)
 
 
 if __name__ == "__main__":
-    main()
+    if not BOT_TOKEN:
+        raise ValueError("TECHRENT_BOT_TOKEN not set")
+    asyncio.run(poll_updates())
