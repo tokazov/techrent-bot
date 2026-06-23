@@ -32,7 +32,73 @@ async def handle_update(update: dict):
     user = message.get("from", {})
     name = user.get("first_name", "друг")
 
-    if text.startswith("/start"):
+    if text == "/mybookings":
+        # Get active bookings for this owner via API
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                # First find user by telegram_id
+                resp = await client.get(
+                    f"{API_INTERNAL}/api/v1/bookings/by-telegram/{chat_id}",
+                    headers={"X-Bot-Secret": BOT_INTERNAL_SECRET},
+                )
+            if resp.status_code == 200:
+                bookings = resp.json()
+                if not bookings:
+                    reply = "📋 Активных заявок нет\n\nДобавьте технику в каталог чтобы получать заявки."
+                else:
+                    lines = ["📋 *Ваши активные заявки:*\n"]
+                    for b in bookings[:10]:
+                        status_map = {"pending": "⏳", "confirmed": "✅", "paid": "💳", "active": "🟢"}
+                        icon = status_map.get(b.get("status", ""), "•")
+                        lines.append(
+                            f"{icon} `{b.get('booking_number')}` — "
+                            f"{b.get('date_start','')[:10]} → {b.get('date_end','')[:10]}\n"
+                            f"   ${b.get('owner_payout', 0):.0f}"
+                        )
+                    reply = "\n".join(lines)
+            else:
+                reply = "⚠️ Не удалось загрузить заявки. Проверьте привязку аккаунта."
+        except Exception as e:
+            reply = f"⚠️ Ошибка сервера: {e}"
+        await send_message(chat_id, reply)
+        return
+
+    elif text == "/stats":
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(
+                    f"{API_INTERNAL}/api/v1/bookings/stats-by-telegram/{chat_id}",
+                    headers={"X-Bot-Secret": BOT_INTERNAL_SECRET},
+                )
+            if resp.status_code == 200:
+                d = resp.json()
+                reply = (
+                    f"📊 *Статистика за месяц*\n\n"
+                    f"📋 Заявок всего: {d.get('total_bookings', 0)}\n"
+                    f"✅ Завершено: {d.get('completed', 0)}\n"
+                    f"⏳ Ожидают: {d.get('pending', 0)}\n"
+                    f"💰 Доход: *${d.get('revenue', 0):.0f}*\n"
+                    f"🏗 Техники: {d.get('equipment_count', 0)}"
+                )
+            else:
+                reply = "⚠️ Не удалось загрузить статистику."
+        except:
+            reply = "⚠️ Ошибка сервера."
+        await send_message(chat_id, reply)
+        return
+
+    elif text == "/help":
+        reply = (
+            "📖 *Команды TechRent.ge бота:*\n\n"
+            "/mybookings — активные заявки\n"
+            "/stats — статистика за месяц\n"
+            "/start — привязка аккаунта и ID\n\n"
+            "🌐 techrent.pages.dev"
+        )
+        await send_message(chat_id, reply)
+        return
+
+        if text.startswith("/start"):
         param = text[7:].strip()  # text after "/start "
         
         if param.startswith("link_"):
